@@ -5,7 +5,7 @@
   "chatgpt": {
     "runner_type": "openai_responses",
     "name": "chatgpt",
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.3-astra",
     "auth": {
       "type": "chatgpt",
       "account_ref": "chatgpt"
@@ -13,13 +13,13 @@
     "reasoning_effort": "low",
     "timeout": 3600,
     "stream_idle_timeout": 120.0,
-    "max_context_tokens": 500000,
+    "max_context_tokens": 272000,
     "description": "ChatGPT 订阅，快速推理档"
   },
   "chatgpt-thinking": {
     "runner_type": "openai_responses",
     "name": "chatgpt-thinking",
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.3-astra",
     "auth": {
       "type": "chatgpt",
       "account_ref": "chatgpt"
@@ -27,7 +27,7 @@
     "reasoning_effort": "high",
     "timeout": 3600,
     "stream_idle_timeout": 120.0,
-    "max_context_tokens": 500000,
+    "max_context_tokens": 272000,
     "description": "ChatGPT 订阅，深度推理档"
   },
   "deepseek-v4-flash": {

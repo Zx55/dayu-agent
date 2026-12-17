@@ -120,6 +120,7 @@ class AsyncRunner(Protocol):
 - `await_or_cancel` 在等待业务 awaitable 时，对内层抛出的 `RuntimeError` 走双门控收口：仅当 `cancellation_token` 已取消，且错误文本严格匹配 `"cannot schedule new futures after shutdown"` 时（双 Ctrl-C 后 asyncio 默认 executor shutdown，DNS `getaddrinfo` 等路径仍 `executor.submit` 撞上的固定异常），才将其映射成 `CancelledError` 并以单行 warn 收口；其余情形原样上抛，禁止误吞业务异常
 
 Responses 实现：
+- Responses 会话读取环境代理，连接池的空闲保留时间为 90 秒。建连失败默认最多重试 5 次，每次在指数退避上限的半值到上限之间随机等待，上限最多 16 秒。证书和 TLS 校验错误立即结束。其他可重试错误默认最多重试 2 次。各类失败共享同一次调用的尝试计数，显式 `max_retries` 覆盖默认值。退避受取消令牌控制，已输出正文后不重发。
 - `AsyncResponsesRunner` 调用公共 HTTP/SSE Responses 接口，每次发送完整客户端历史。只在 `response.completed` 且输出校验成功后执行工具，不以部分参数或流断开作为执行依据。
 - 成功终态的 `output` 为空数组时，Runner 可以按 `output_index` 恢复完整的 `response.output_item.done` 条目，再沿用统一的输出校验与续接逻辑。缺失、重复完成或未完成的条目会拒绝恢复，工具仍只在成功终态后执行。
 - 上下文超限错误归一为 `context_overflow`，交由 Agent 触发压缩。`response.incomplete` 的 `max_output_tokens` / `max_messages` 映射为截断续写，保留对应 continuation；`content_filter` 映射为过滤终态，不续写。其余 incomplete 原因报错，任何 incomplete 响应中的工具请求均不执行。

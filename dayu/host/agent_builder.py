@@ -159,12 +159,14 @@ def _build_runner_params(
         responses = cast(ResponsesModelConfig, model_config)
         if not responses.get("model") or not responses.get("auth"):
             raise ValueError("Responses 配置缺少 model 或 auth")
-        return ResponsesRunnerParams(
+        params = ResponsesRunnerParams(
             model=responses.get("model", ""), auth=responses.get("auth", {}),
             reasoning_effort=responses.get("reasoning_effort", "medium"),
             timeout=float(responses.get("timeout", 3600)),
-            max_retries=responses.get("max_retries", 2),
         )
+        if "max_retries" in responses:
+            params["max_retries"] = responses["max_retries"]
+        return params
     if runner_type == RunnerType.OPENAI_COMPATIBLE:
         openai_model_config = cast(OpenAICompatibleModelConfig, model_config)
         endpoint_url = openai_model_config.get("endpoint_url")

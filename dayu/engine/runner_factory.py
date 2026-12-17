@@ -50,7 +50,7 @@ def create_runner(
         return AsyncResponsesRunner(
             model=params.get("model", ""), credentials=credentials,
             reasoning_effort=params.get("reasoning_effort", "medium"),
-            timeout=params.get("timeout", 3600), max_retries=params.get("max_retries", 2),
+            timeout=params.get("timeout", 3600), max_retries=params.get("max_retries"),
             stream_idle_timeout=snapshot.get("stream_idle_timeout") or 120,
             tool_timeout=snapshot.get("tool_timeout_seconds") or 90,
             cancellation_token=cancellation_token,

@@ -23,7 +23,7 @@ from dayu.engine import async_responses_runner as runner_module
 from dayu.engine.events import EventType
 from dayu.engine.tool_registry import ToolRegistry
 from dayu.execution.options import ExecutionOptions, build_base_execution_options
-from dayu.host.agent_builder import build_async_runner
+from dayu.host.agent_builder import build_agent_running_config, build_async_runner
 from dayu.host.host_execution import HostedRunContext
 from dayu.host.scene_preparer import DefaultScenePreparer
 from dayu.services.contract_preparation import prepare_execution_contract
@@ -79,7 +79,7 @@ async def _models(provider: ModelCredentialProvider) -> list[dict[str, JsonValue
     await provider.acquire()
     return [
         {"slug": "other-model", "display_name": "Other", "context_window": 2048},
-        {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "context_window": 8192},
+        {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3 Astra", "context_window": 8192},
     ]
 
 
@@ -206,6 +206,9 @@ async def test_init_to_scene_host_and_http_omits_unsupported_temperature(
     args = prepared.agent_input.agent_create_args
     assert args.temperature is None
     assert args.runner_type == "openai_responses"
+    assert "max_retries" not in args.runner_params
+    # 工作区的实际预算应以此次账号目录中的窗口为准。
+    assert build_agent_running_config(args).max_context_tokens == 8192
     assert "temperature" not in args.runner_params
     assert prepared.agent_input.tools is not None
     if scene_name == "prompt_mt":
@@ -248,7 +251,7 @@ async def test_init_to_scene_host_and_http_omits_unsupported_temperature(
         assert not any(event.type == EventType.ERROR for event in events)
         assert len(requests) == 1
         assert "temperature" not in requests[0]
-        assert requests[0]["model"] == "gpt-6.1-sol"
+        assert requests[0]["model"] == "gpt-6.3-astra"
         assert requests[0]["reasoning"] == {"effort": effort}
     finally:
         await runner.close()

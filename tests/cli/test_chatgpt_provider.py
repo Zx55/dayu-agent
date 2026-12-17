@@ -139,10 +139,10 @@ def test_package_chatgpt_templates_define_two_effort_roles() -> None:
         } == {
             "runner_type": "openai_responses",
             "name": name,
-            "model": "gpt-6.1-sol",
+            "model": "gpt-6.3-astra",
             "auth": {"type": "chatgpt", "account_ref": "chatgpt"},
             "reasoning_effort": effort,
-            "max_context_tokens": 500000,
+            "max_context_tokens": 272000,
         }
 
 
@@ -239,7 +239,7 @@ def test_invalid_package_template_stops_before_authorization(
     else:
         templates["chatgpt-thinking"] = {
             "runner_type": "openai_responses",
-            "model": "gpt-6.1-sol",
+            "model": "gpt-6.3-astra",
             "reasoning_effort": "invalid",
         }
     package = tmp_path / "package"
@@ -417,7 +417,7 @@ def test_real_catalog_init_failure_classification_and_config_preservation(
             return httpx.Response(503, text="<html>unavailable</html>")
         if failure == "input" and request.headers["Authorization"] == "Bearer rotated-access":
             return httpx.Response(
-                200, json={"models": [{"slug": "gpt-6.1-sol", "visibility": "list", "context_window": 8192}]}
+                200, json={"models": [{"slug": "gpt-6.3-astra", "visibility": "list", "context_window": 8192}]}
             )
         code = "unknown" if failure == "unknown" else "access_token_expired"
         return httpx.Response(401, json={"error": {"code": code}})

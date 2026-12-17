@@ -173,7 +173,9 @@ dayu-cli init --base ~/.dayu/workspace --provider chatgpt
 
 `--provider` 也接受已有 API/Ollama 方案名称。它要求工作区已初始化，不可与 `--reset`、`--overwrite` 同用。首次创建工作区仍运行完整 `init`。ChatGPT 初始化后，`prompt`、带 `--label` 的 prompt 和 `interactive` 均可使用 `--model-name chatgpt` 或 `--model-name chatgpt-thinking`，两者是同一选定模型的不同推理档位。默认仍按 scene 角色选择，其他场景的允许模型不因此放宽。已有 ChatGPT 工作区可重新运行上述定向初始化以更新允许项。
 
-包内 `llm_models.json` 提供两个 ChatGPT 订阅模板：`chatgpt-thinking` 默认使用 `gpt-6.1-sol` / `high`，`chatgpt` 默认使用同一模型 / `low`。初始化从这两个模板生成工作区条目，优先选中账号目录中的模板模型，不依赖返回顺序。若该模型不可见，会提示并让你选择可用模型。模型窗口以目录值或手动确认值为准，thinking 档位可在初始化中调整，之后仍可编辑工作区 JSON。
+包内 `llm_models.json` 提供两个 ChatGPT 订阅模板：`chatgpt-thinking` 默认使用 `gpt-6.3-astra` / `high`，`chatgpt` 默认使用同一模型 / `low`。模板窗口为 272000 tokens，已有工作区需同步更新两个条目的 `model` 和 `max_context_tokens`。初始化从这两个模板生成工作区条目，优先选中账号目录中的模板模型，不依赖返回顺序。若该模型不可见，会提示并让你选择可用模型。模型窗口以目录值或手动确认值为准，thinking 档位可在初始化中调整，之后仍可编辑工作区 JSON。
+
+订阅请求支持 `HTTPS_PROXY` 与 `NO_PROXY`。请确认代理监听端口可用后再设置。建连失败时可从日志查看目标主机、底层异常、尝试次数和耗时。
 
 ChatGPT token 保存在 `~/.config/dayu/auth/` 的受保护文件中，不写入模型 JSON、shell profile 或执行快照。临近过期自动刷新，确认授权失效时终止当前运行并提示重新配置。网络故障或额度不足不会清除凭据，也不会自动切换到 API 计费。新登录先准备候选授权，完成模型选择及 scene 默认项写入后才替换当前连接。初始化异常或用户中断会回滚本次模型配置与候选授权的激活。此回滚不保证断电或强制杀进程时的多文件原子性。
 

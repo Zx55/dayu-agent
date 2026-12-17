@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 from functools import partial
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, cast
+from unittest.mock import DEFAULT, AsyncMock
 
 import pytest
 import httpx
@@ -139,6 +141,7 @@ async def server(
     site = web.TCPSite(app_runner, "127.0.0.1", 0)
     await site.start()
     port = app_runner.addresses[0][1]
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setattr(runner_module, "RESPONSES_ENDPOINT", f"http://127.0.0.1:{port}/responses")
     try:
         yield requests
@@ -276,6 +279,139 @@ async def test_waiting_stream_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> N
                 await asyncio.wait_for(task, 0.15)
         finally:
             await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_recovers_after_three_connection_failures(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """用本地代理验证建连退避和恢复后的单次投递。
+
+    Args:
+        monkeypatch: 隔离环境代理和退避时间。
+        caplog: 检查错误诊断未泄露凭据。
+    Returns:
+        无。
+    Raises:
+        AssertionError: 未按预期恢复、重复提交或凭据泄露。
+    """
+    async with server([[complete([text_item()])]], monkeypatch) as requests:
+        proxy = runner_module.RESPONSES_ENDPOINT.removesuffix("/responses")
+        monkeypatch.setattr(runner_module, "RESPONSES_ENDPOINT", "http://model.invalid/responses")
+        monkeypatch.setenv("no_proxy", "")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        # 在套接字层复现连续重置，第四次放行至本地 HTTP 代理，避免依赖系统端口拒绝时延。
+        loop = asyncio.get_running_loop()
+        connect = AsyncMock(wraps=loop.sock_connect, side_effect=[ConnectionResetError()] * 3 + [DEFAULT])
+        monkeypatch.setattr(loop, "sock_connect", connect)
+        monkeypatch.setenv("http_proxy", proxy.replace("http://", "http://user:proxy-secret@"))
+        monkeypatch.setattr(runner_module.random, "uniform", lambda low, high: 0.0)
+        runner = AsyncResponsesRunner(model="fixture", credentials=Credentials())
+        try:
+            result = [event async for event in runner.call([])]
+        finally:
+            await runner.close()
+    assert result[-1].type == EventType.DONE
+    assert connect.await_count == 4 and len(requests) == 1
+    assert "ConnectionResetError" in caplog.text and "127.0.0.1" in caplog.text
+    assert "proxy-secret" not in caplog.text and "fixture-token" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", [0, 1, None])
+async def test_connector_retry_limit(monkeypatch: pytest.MonkeyPatch, retries: int | None) -> None:
+    """验证建连默认上限、显式零重试及可定位的终态。
+
+    Args:
+        monkeypatch: 隔离目标地址并缩短测试等待。
+        retries: 配置的重试次数。
+    Returns:
+        无。
+    Raises:
+        AssertionError: 发起次数或终态错误不符合契约。
+    """
+    credentials = Credentials()
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setattr(runner_module.random, "uniform", lambda low, high: 0.0)
+    endpoint = "127.0.0.1:8080"
+    monkeypatch.setattr(runner_module, "RESPONSES_ENDPOINT", f"http://{endpoint}/responses")
+    reset = ConnectionResetError(errno.ECONNRESET, "fixture-secret")
+    monkeypatch.setattr(asyncio.get_running_loop(), "sock_connect", AsyncMock(side_effect=reset))
+    runner = AsyncResponsesRunner(model="fixture", credentials=credentials, max_retries=retries)
+    try:
+        result = [event async for event in runner.call([])]
+    finally:
+        await runner.close()
+    assert credentials.refreshes == [False] * (6 if retries is None else retries + 1)
+    assert result[-1].type == EventType.ERROR
+    assert endpoint in result[-1].data["message"] and "errno=" in result[-1].data["message"]
+    assert "fixture-secret" not in result[-1].data["message"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_connect_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """在退避开始时取消，不能再建立连接。
+
+    Args:
+        monkeypatch: 注入建连重置和退避开始信号。
+    Returns:
+        无。
+    Raises:
+        AssertionError: 取消未及时传递或产生额外请求。
+    """
+    token = CancellationToken()
+    loop = asyncio.get_running_loop()
+    connect = AsyncMock(side_effect=ConnectionResetError())
+    monkeypatch.setattr(loop, "sock_connect", connect)
+    monkeypatch.setattr(runner_module, "RESPONSES_ENDPOINT", "http://127.0.0.1:8080/responses")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+    def cancel_soon(lower: float, upper: float) -> float:
+        """安排取消并返回最长等待。
+
+        Args:
+            lower: 抖动下限。
+            upper: 抖动上限。
+        Returns:
+            本次退避秒数。
+        Raises:
+            无。
+        """
+        loop.call_soon(token.cancel)
+        return upper
+
+    monkeypatch.setattr(runner_module.random, "uniform", cancel_soon)
+    runner = AsyncResponsesRunner(model="fixture", credentials=Credentials(), cancellation_token=token)
+    try:
+        with pytest.raises(CancelledError):
+            await asyncio.wait_for(anext(runner.call([])), timeout=0.5)
+    finally:
+        await runner.close()
+    assert connect.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_text_never_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证输出过正文的请求即使收到临时错误也不会重发。
+
+    Args:
+        monkeypatch: 指向本地 SSE 服务。
+    Returns:
+        无。
+    Raises:
+        AssertionError: 临时失败导致输出重放。
+    """
+    events: list[dict[str, JsonValue]] = [
+        {"type": "response.output_text.delta", "delta": "已发送"},
+        {"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_unavailable"}}},
+    ]
+    async with server([events], monkeypatch) as requests:
+        runner = AsyncResponsesRunner(model="fixture", credentials=Credentials())
+        try:
+            result = [event async for event in runner.call([])]
+        finally:
+            await runner.close()
+    assert result[-1].type == EventType.ERROR and len(requests) == 1
 
 
 @pytest.mark.asyncio

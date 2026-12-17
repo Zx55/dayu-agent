@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import random
+import time
 from typing import AsyncIterator, Awaitable, TypeVar, cast
 from uuid import uuid4
 
@@ -21,11 +24,36 @@ from dayu.engine.responses_stream_parser import ResponsesFailure, parse_events
 from dayu.engine.tool_batch_executor import ToolBatchExecutor
 
 _WaitResult = TypeVar("_WaitResult")
+_LOGGER = logging.getLogger(__name__)
+_KEEPALIVE_SECONDS = 90
+_CONNECT_RETRIES = 5
+_DEFAULT_RETRIES = 2
+_BACKOFF_CAP_SECONDS = 16
 RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses"
 TEMPORARY_CODES = frozenset({"subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"})
 CONTEXT_OVERFLOW_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
 CONTINUABLE_INCOMPLETE_REASONS = frozenset({"max_output_tokens", "max_messages"})
 REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+
+
+def _connection_failure(exc: aiohttp.ClientConnectorError, attempts: int, elapsed: float) -> str:
+    """仅提取建连诊断字段，避免输出代理凭据、请求头及正文。
+
+    Args:
+        exc: 建连异常。
+        attempts: 已尝试次数。
+        elapsed: 本次模型调用已用秒数。
+    Returns:
+        可用于日志和错误事件的诊断信息。
+    Raises:
+        无。
+    """
+    cause = exc.os_error
+    code = f" errno={cause.errno}" if cause.errno is not None else ""
+    return (
+        f"Responses 建连失败（{type(exc).__name__}，{exc.host}:{exc.port}，"
+        f"{type(cause).__name__}{code}，第 {attempts} 次，累计 {elapsed:.1f}s）"
+    )
 
 
 class AsyncResponsesRunner:
@@ -40,7 +68,7 @@ class AsyncResponsesRunner:
         timeout: float = 3600,
         stream_idle_timeout: float = 120,
         tool_timeout: float = 90,
-        max_retries: int = 2,
+        max_retries: int | None = None,
         cancellation_token: CancellationToken | None = None,
     ) -> None:
         """绑定显式协议参数。
@@ -52,7 +80,7 @@ class AsyncResponsesRunner:
             timeout: 单次请求总超时。
             stream_idle_timeout: SSE 空闲超时。
             tool_timeout: 单工具超时。
-            max_retries: 尚未输出内容时临时失败的重试次数。
+            max_retries: 显式指定所有临时失败的重试上限。未配置时仅建连失败使用较长预算。
             cancellation_token: 宿主取消令牌。
         Returns:
             无。
@@ -63,7 +91,7 @@ class AsyncResponsesRunner:
             not model
             or reasoning_effort not in REASONING_EFFORTS
             or min(timeout, stream_idle_timeout, tool_timeout) <= 0
-            or max_retries < 0
+            or (max_retries is not None and max_retries < 0)
         ):
             raise ValueError("Responses 模型或运行参数非法")
         self.model = model
@@ -71,7 +99,8 @@ class AsyncResponsesRunner:
         self.reasoning_effort = reasoning_effort
         self.timeout = timeout
         self.stream_idle_timeout = stream_idle_timeout
-        self.max_retries = max_retries
+        self.max_retries = _DEFAULT_RETRIES if max_retries is None else max_retries
+        self._connect_retries = _CONNECT_RETRIES if max_retries is None else max_retries
         self.cancellation_token = cancellation_token
         self._tool_batch = ToolBatchExecutor(None, timeout=tool_timeout, cancellation_token=cancellation_token)
         self._session: aiohttp.ClientSession | None = None
@@ -187,7 +216,8 @@ class AsyncResponsesRunner:
         incomplete_reason: str | None = None
         refreshed = False
         request_refresh = False
-        for attempt in range(self.max_retries + 2):
+        started = time.monotonic()
+        for attempt in range(self._connect_retries + 2):
             self._check_cancelled()
             staged_output: dict[int, dict[str, JsonValue] | None] = {}
             try:
@@ -207,7 +237,9 @@ class AsyncResponsesRunner:
                     payload["tools"] = encode_tools(cast(list[dict[str, JsonValue]], executor.get_schemas()))
                 if self._session is None:
                     self._session = aiohttp.ClientSession(
-                        timeout=aiohttp.ClientTimeout(total=self.timeout, sock_read=self.stream_idle_timeout)
+                        timeout=aiohttp.ClientTimeout(total=self.timeout, sock_read=self.stream_idle_timeout),
+                        connector=aiohttp.TCPConnector(keepalive_timeout=_KEEPALIVE_SECONDS),
+                        trust_env=True,
                     )
                 response = await self._wait(
                     self._session.post(
@@ -306,6 +338,24 @@ class AsyncResponsesRunner:
                     http_status=exc.status,
                     provider_request_id=exc.request_id,
                 )
+                return
+            except aiohttp.ClientConnectorError as exc:
+                # 证书或 TLS 配置错误不能通过重试解决，也不能降级到不校验证书的连接。
+                if isinstance(exc, aiohttp.ClientSSLError):
+                    yield error_event(
+                        f"Responses TLS 校验失败（{type(exc).__name__}，{exc.host}:{exc.port}）",
+                        recoverable=False,
+                        error_type="responses_transport_error",
+                    )
+                    return
+                detail = _connection_failure(exc, attempt + 1, time.monotonic() - started)
+                if not emitted and attempt < self._connect_retries:
+                    ceiling = min(2**attempt, _BACKOFF_CAP_SECONDS)
+                    delay = random.uniform(ceiling / 2, ceiling)
+                    _LOGGER.warning("%s，%.2fs 后重试", detail, delay)
+                    await self._wait(asyncio.sleep(delay))
+                    continue
+                yield error_event(detail, recoverable=False, error_type="responses_transport_error")
                 return
             except (aiohttp.ClientError, httpx.HTTPError, TimeoutError) as exc:
                 transient = (
